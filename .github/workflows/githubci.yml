@@ -63,7 +63,8 @@ jobs:
       run: |
         pip3 install uritemplate requests intelhex setuptools
         # Install the new standalone nrfutil
-        wget -q https://developer.nordicsemi.com/.pc-tools/nrfutil/x64-linux/nrfutil -O nrfutil
+        # 旧地址 developer.nordicsemi.com/.pc-tools 已 403 失效 → 换新地址（同上游 7f0654b）
+        wget --no-verbose https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/executables/x86_64-unknown-linux-gnu/nrfutil -O nrfutil
         chmod +x nrfutil
         sudo mv nrfutil /usr/local/bin/
         nrfutil --version
