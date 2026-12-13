@@ -202,6 +202,19 @@ int main(void) {
   // launching the user application
   bool bootloader_must_be_reentered = bootloader_must_reset_to_self();
 
+#if defined(NINI_BL_RGB_STATES)
+  /* nini：UF2 写入完成——以完成时刻为起点的全彩闪烁 1.2s（boards.c 渲染）播完再跳 app，
+   * "刷好了"的可见反馈。中止/无效 app 不等待。等待期间保持 USB 栈存活避免主机端报错。 */
+  if (!bootloader_must_be_reentered && board_uf2_write_finished() && bootloader_app_is_valid()) {
+    uint32_t const t0 = board_millis();
+    while ((uint32_t)(board_millis() - t0) < 1200) {
+      #ifdef NRF_USBD
+      tud_task();
+      #endif
+    }
+  }
+#endif
+
   // Reset peripherals
   board_teardown();
 
@@ -280,7 +293,21 @@ static void check_dfu_mode(void) {
   /*------------- Determine DFU mode (Serial, OTA, FRESET or normal) -------------*/
   // DFU button pressed
 #if defined(BUTTON_DFU)
-  dfu_start = dfu_start || button_pressed(BUTTON_DFU);
+  /* nini：按键判 DFU 只在「复位键复位」时可信：冷上电/VBUS 唤醒时引脚电平尚未稳定，
+   * receiver 的 DFU 键（P0.03）曾在每次插 USB 上电时被误读为按住——而按键进入的 DFU
+   * 若无超时，每次断电重启都永久卡 BL（须重刷 UF2）。去抖：5 次 × 2ms 全部读低才算真按住。
+   * 刻意进 DFU 的手势不受影响：按住 SW0 再点一下复位（RESETPIN 置位），或双击复位。
+   * 注：上游 tip 的按键采样无此门控（只有双击复位路径以 reason_reset_pin 门控）。 */
+  if (reason_reset_pin) {
+    uint8_t low_count = 0;
+    for (uint8_t i = 0; i < 5; i++) {
+      if (button_pressed(BUTTON_DFU)) {
+        low_count++;
+      }
+      NRFX_DELAY_MS(2);
+    }
+    dfu_start = dfu_start || (low_count == 5);
+  }
 #endif
 
   // DFU + FRESET are pressed --> OTA
@@ -319,6 +346,10 @@ static void check_dfu_mode(void) {
   if (!just_start_app && APP_ASKS_FOR_SINGLE_TAP_RESET()) {
     dfu_start = 1;
   }
+
+  /* nini：在此快照「app 是否显式请求 OTA」（GPREGRET OTA 魔数 / OTA 组合键）——
+   * 下方 DEFAULT_TO_OTA_DFU 会把任何 DFU 启动的 _ota_dfu 置 1，不能再据它区分。 */
+  bool const app_requested_dfu = _ota_dfu;
 
 #ifdef DEFAULT_TO_OTA_DFU
   // Default to OTA DFU mode, instead of Serial DFU mode, if there is no app present, 
@@ -371,8 +402,14 @@ static void check_dfu_mode(void) {
     if (!recovery && (APP_ASKS_FOR_SINGLE_TAP_RESET() || uf2_dfu || serial_only_dfu)) {
       // If USB is not enumerated in 15s (eg. because we're running on battery), we restart into app.
       bootloader_dfu_start(_ota_dfu, 15000, true);
+    } else if (!recovery && !app_requested_dfu && valid_app) {
+      /* nini：按键/双击手势进入的 DFU 给 60s 兜底——若无 USB 枚举（误触发等），超时自动
+       * 重启进 app，误触发可自愈；枚举后计时即取消，正常刷写不受影响。
+       * 不套用于：recovery（崩溃闩锁 WDT/LOCKUP，须无超时驻留直到更新或显式退出）、
+       * app 显式请求的 OTA（app_requested_dfu）、无有效 app（新板首次刷机的 U 盘不能被定时踢掉）。 */
+      bootloader_dfu_start(_ota_dfu, 60000, true);
     } else {
-      // No timeout if bootloader requires user action (double-reset).
+      // No timeout if bootloader requires user action (double-reset) or crash recovery.
       bootloader_dfu_start(_ota_dfu, 0, false);
     }
 

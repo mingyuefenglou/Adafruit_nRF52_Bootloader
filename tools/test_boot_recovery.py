@@ -251,8 +251,11 @@ int main(void) {
     assert(run() == APP && handoff_gp == DFU_MAGIC_WDT_FIRST);
     setup(gp, SREQ); complete = true;
     assert(run() == APP && handoff_gp == 0);
-    setup(gp, POWER_RESETREAS_DOG_Msk); button = true;
-    assert(run() == PARK && power.GPREGRET == 0 && !timed);
+    /* nini 契约（断电必进 BL 修复）：按键只在「引脚复位」时可信（冷上电/VBUS 毛刺防护），
+     * 故按键场景须同时置 RESETPIN；手势进入的 DFU（有 app、非 recovery、非 app 请求 OTA）
+     * 给 60s 兜底超时，而非上游的无超时。 */
+    setup(gp, POWER_RESETREAS_DOG_Msk | POWER_RESETREAS_RESETPIN_Msk); button = true;
+    assert(run() == PARK && power.GPREGRET == 0 && timed && timeout_ms == 60000);
   }
   // A power cycle (retention lost) permits a new attempt.
   setup(0, 0); complete = true; assert(run() == APP && handoff_gp == 0);

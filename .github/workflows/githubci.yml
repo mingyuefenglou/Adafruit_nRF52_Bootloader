@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [ master ]
+    branches: [ master, main, NiNi_Slime_5883, nini-integrated ]
   release:
     types:
       - created
@@ -37,9 +37,9 @@ jobs:
         run: |
           # Only build SlimeVR-related boards to keep CI time reasonable.
           # Matches board directory names containing one of these strings:
-          #   slimevr, slimenrf, xiao_nrf52840, nice_nano, mochaelec_mochi, foxsnack, foxdongleneo, spiro_miro, sk_cheesecake, kawazu
+          #   slimevr, slimenrf, xiao_nrf52840, nice_nano, mochaelec_mochi, foxsnack, foxdongleneo, spiro_miro, sk_cheesecake, kawazu, nini_nrf52833
           # foxsnackv3_nrf52840 and foxdongleneo_nrf52840 use the same build/release asset path as other boards.
-          BOARD_LIST=$(find . -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | grep -E '(slimevr|slimenrf|xiao_nrf52840|nice_nano|mochaelec_mochi|foxsnack|foxdongleneo|spiro_miro|sk_cheesecake|kawazu)' || true)
+          BOARD_LIST=$(find . -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | grep -E '(slimevr|slimenrf|xiao_nrf52840|nice_nano|mochaelec_mochi|foxsnack|foxdongleneo|spiro_miro|sk_cheesecake|kawazu|nini_nrf52833)' || true)
 
           if [ -z "$BOARD_LIST" ]; then
             MATRIX_JSON='[]'

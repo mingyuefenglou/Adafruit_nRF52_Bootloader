@@ -17,6 +17,38 @@ import unittest
 BOARDS = Path(__file__).resolve().parents[1] / "src/boards/boards.c"
 RGB_SECTION = "#if defined(LED_RGB_RED_PIN) && defined(LED_RGB_GREEN_PIN) && defined(LED_RGB_BLUE_PIN)"
 
+# nini：boards.c 带 `#if defined(NINI_BL_RGB_STATES)` 三灯灯语分支（nini 板专用），其 led_tick
+# 先于上游版本出现会让 function() 首个匹配命中它。本测试只验上游 RGB/PWM 引擎，故把该条件
+# 按「未定义」求值（取 #else / 保留 !defined 分支），等价于上游板视角的预处理结果。
+_NINI_IF = re.compile(r"^#if\s+(!?)defined\(NINI_BL_RGB_STATES\)\s*$", re.M)
+
+
+def strip_nini(source):
+    out = []
+    stack = []  # 'nini-keep' | 'nini-skip' | 'nested'
+    skipping = lambda: any(s == "nini-skip" for s in stack)
+    for line in source.splitlines(keepends=True):
+        match = _NINI_IF.match(line)
+        if match:
+            stack.append("nini-keep" if match.group(1) == "!" else "nini-skip")
+            continue
+        if re.match(r"^#if", line):  # 其它条件：进入嵌套，指令本身按外层裁剪
+            if not skipping():
+                out.append(line)
+            stack.append("nested")
+            continue
+        if re.match(r"^#else", line) and stack and stack[-1].startswith("nini"):
+            stack[-1] = "nini-skip" if stack[-1] == "nini-keep" else "nini-keep"
+            continue
+        if re.match(r"^#endif", line) and stack:
+            if stack.pop() == "nested" and not skipping():
+                out.append(line)
+            continue
+        if skipping():
+            continue
+        out.append(line)
+    return "".join(out)
+
 
 def function(source, name):
     """Extract a definition, ignoring braces inside comments and literals."""
@@ -144,7 +176,7 @@ int main(void) {
 
 class LedPwmTests(unittest.TestCase):
     def test_rgb_polarity_preserves_primary_breathing(self):
-        source = Path(os.environ.get("BOARDS_SOURCE", str(BOARDS))).read_text()
+        source = strip_nini(Path(os.environ.get("BOARDS_SOURCE", str(BOARDS))).read_text())
         harness = HAL + "\n" + production(source) + "\n" + CHECKS
         compiler = shlex.split(os.environ.get("CC", "cc"))
         with tempfile.TemporaryDirectory(prefix="led-pwm-") as directory:

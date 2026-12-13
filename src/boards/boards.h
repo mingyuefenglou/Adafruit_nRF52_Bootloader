@@ -42,6 +42,10 @@
 #define LED_PRIMARY 0
 // The secondary LED, when available, is usually blue.
 #define LED_SECONDARY 1
+// nini：第三颗离散灯（三色板的第三个通道；两灯板不定义，相关代码以 LEDS_NUMBER>2 守卫）
+#if LEDS_NUMBER > 2
+#define LED_THIRDARY 2
+#endif
 
 // Its more common for LEDs to be sinking to the MCU pin. Setting is only for individual LEDs, not
 // RGB LEDs.
@@ -99,6 +103,12 @@ void led_state(uint32_t state);
 void led_tick(void);
 // Service RGB animation from main context; SysTick only drives discrete LEDs.
 void led_task(void);
+
+// nini 三灯 BL 灯语辅助（非 nini 板为恒假/空实现，见 boards.c）
+uint32_t board_millis(void);                 // systick 毫秒
+bool board_uf2_write_finished(void);         // UF2 写入已完成（main 据此全彩闪烁 1.2s 再跳 app）
+uint32_t board_uf2_write_finished_at(void);  // 完成时刻（ms）
+void led_usb_comms_activity(void);           // MSC 读/写活动 → "通讯建立"（转绿）
 
 //--------------------------------------------------------------------+
 // BUTTONS

@@ -91,6 +91,10 @@ void board_init(void) {
   #if LEDS_NUMBER > 1
   led_pwm_init(LED_SECONDARY, LED_SECONDARY_PIN);
   #endif
+  #if LEDS_NUMBER > 2 && defined(LED_THIRDARY_PIN)
+  // nini：驱动第三颗灯（nini 三色板红灯），此前该通道无人初始化。
+  led_pwm_init(LED_THIRDARY, LED_THIRDARY_PIN);
+  #endif
 #endif
 
 #if defined(LED_NEOPIXEL) || defined(LED_RGB_RED_PIN) || defined(LED_APA102_CLK)
@@ -374,6 +378,95 @@ void led_pwm_duty_cycle(uint32_t led_index, uint16_t duty_cycle) {
   nrf_pwm_task_trigger(NRF_PWM0, NRF_PWM_TASK_SEQSTART0);
 }
 
+uint32_t board_millis(void) { return _systick_count; }
+
+#if defined(NINI_BL_RGB_STATES)
+/* BL 灯语定型（nini 三色共阴板，tracker/receiver 两板共用；语义统一：绿=有通讯，红=无通讯）：
+ *   红呼吸 3s 峰25% = 无通讯：充电器/纯供电/枚举前/拔线后——"插着但没人说话"（呼吸+降亮，暗光不刺眼）
+ *   绿呼吸 3s 峰50% = 通讯建立：主机对 UF2 卷有过数据读写（或 BLE 已连接）（绿电气弱 ~0.2mA，峰须高于红）
+ *   蓝 10Hz 快闪    = 正在写入 UF2——高频快闪，肉眼清楚可辨"在写，别拔"
+ *   全彩闪烁 1.2s   = 写入完成（150ms 亮/灭 ×4），随后跳 app（main.c 等满 1.2s）
+ * 亮度依据：REGOUT0=3.3V、限流 1kΩ → 红峰值 ~1.1mA、绿/蓝 ~0.2mA（红电气 4-5 倍），
+ * 故红峰压到 25%（~0.28mA）、绿峰给到 50%（~0.1mA）观感才平衡。 */
+#define BL_LED_RED_IDLE     0
+#define BL_LED_GREEN_COMMS  1
+#define BL_LED_BLUE_WRITING 2
+#define BL_LED_GREEN_DONE   3
+
+static uint8_t  bl_led_mode = BL_LED_RED_IDLE;
+static bool     usb_comms_seen;      /* MSC 读/写活动 latch：见过一次数据即算"通讯建立"，拔线清零 */
+static bool     uf2_write_finished;  /* 写完标志：main 据此做"全彩闪烁 1.2s 再跳 app" */
+static uint32_t writing_finished_at; /* 写完时刻（systick ms），备用 */
+
+bool board_uf2_write_finished(void) { return uf2_write_finished; }
+uint32_t board_uf2_write_finished_at(void) { return writing_finished_at; }
+
+/* MSC read10/write10 回调里调用：任何对 UF2 卷的数据活动都视为"与电脑通讯"。 */
+void led_usb_comms_activity(void) {
+  if (!usb_comms_seen) {
+    usb_comms_seen = true;
+    if (bl_led_mode == BL_LED_RED_IDLE) {
+      bl_led_mode = BL_LED_GREEN_COMMS; /* 写入中/完成态不被覆盖 */
+    }
+  }
+}
+
+/* 3s 三角呼吸：0→peak→0。 */
+static uint8_t bl_breath(uint32_t period_ms, uint8_t peak) {
+  uint32_t cycle = _systick_count % period_ms;
+  uint32_t half = period_ms / 2;
+  uint32_t v = (cycle < half) ? cycle : (period_ms - cycle);
+  return (uint8_t)((uint32_t)peak * v / half);
+}
+
+void led_tick(void) {
+  uint32_t millis = _systick_count;
+  uint16_t duty_r = 0, duty_g = 0, duty_b = 0;
+
+  switch (bl_led_mode) {
+    case BL_LED_GREEN_COMMS:
+      duty_g = bl_breath(3000, 128); /* 3s 呼吸，峰 50%（绿 ~0.2mA 峰值） */
+      break;
+    case BL_LED_GREEN_DONE: {
+      /* 写完确认：以完成时刻为起点的全彩闪烁 1.2s（150ms 亮/灭 ×4），
+       * 与 main.c 等待时长一致——见到的即跳 app 前完整闪完 */
+      uint32_t done_elapsed = millis - writing_finished_at;
+      if (done_elapsed < 1200) {
+        uint16_t v = ((done_elapsed / 150) % 2 == 0) ? 128 : 0;
+        duty_r = duty_g = duty_b = v; /* 全彩同亮同灭（峰 128=50%） */
+      }
+      break;
+    }
+    case BL_LED_BLUE_WRITING:
+      duty_b = (millis / 50) % 2 ? 0xff : 0; /* 10Hz 方波硬闪，写入态醒目 */
+      break;
+    case BL_LED_RED_IDLE:
+    default:
+      duty_r = bl_breath(3000, 64); /* 3s 呼吸，峰 25%（红 ~1.1mA 峰值，压亮） */
+      break;
+  }
+
+  #if LED_STATE_ON == 1 /* 共阴高电平点亮：PWM 值为低电平时长，逐通道取反 */
+  duty_r = 0xff - duty_r;
+  duty_g = 0xff - duty_g;
+  duty_b = 0xff - duty_b;
+  #endif
+
+  led_pwm_duty_cycle(LED_PRIMARY, duty_b); /* 蓝 */
+  #ifdef LED_SECONDARY_PIN
+  led_pwm_duty_cycle(LED_SECONDARY, duty_g); /* 绿 */
+  #endif
+  #if LEDS_NUMBER > 2 && defined(LED_THIRDARY_PIN)
+  led_pwm_duty_cycle(LED_THIRDARY, duty_r); /* 红 */
+  #endif
+}
+
+#else /* 非 nini 板：桩 + 上游原蓝灯状态机（行为与上游一致） */
+
+bool board_uf2_write_finished(void) { return false; }
+uint32_t board_uf2_write_finished_at(void) { return 0; }
+void led_usb_comms_activity(void) {}
+
 // SysTick starts before the first state update; USB-only DFU may never set
 // the secondary period. Start both LEDs with the bootloader cadence.
 static uint32_t primary_cycle_length = 300;
@@ -411,8 +504,12 @@ void led_tick(void) {
 #endif
 }
 
+#endif /* NINI_BL_RGB_STATES */
+
+#if !defined(NINI_BL_RGB_STATES)
 static uint32_t rgb_color;
 static bool temp_color_active = false;
+#endif
 #if defined(LED_NEOPIXEL) || defined(LED_RGB_RED_PIN) || defined(LED_APA102_CLK)
 static uint32_t rendered_rgb_color = UINT32_MAX;
 #endif
@@ -466,6 +563,46 @@ void led_task(void) {
 }
 
 void led_state(uint32_t state) {
+#if defined(NINI_BL_RGB_STATES)
+  /* nini 灯语：状态 → 三灯模式（渲染在 led_tick） */
+  switch (state) {
+    case STATE_USB_MOUNTED:
+      /* 枚举完成 ≠ 通讯建立；首个 MSC 数据（read10/write10）才转绿。
+       * 若活动先到（极少见），此处补齐。 */
+      if (usb_comms_seen && bl_led_mode == BL_LED_RED_IDLE) {
+        bl_led_mode = BL_LED_GREEN_COMMS;
+      }
+      break;
+
+    case STATE_BOOTLOADER_STARTED:
+    case STATE_USB_UNMOUNTED:
+      bl_led_mode = BL_LED_RED_IDLE;
+      usb_comms_seen = false; /* 拔线/重来：通讯 latch 清零，下次插入从红开始 */
+      break;
+
+    case STATE_WRITING_STARTED:
+      bl_led_mode = BL_LED_BLUE_WRITING;
+      break;
+
+    case STATE_WRITING_FINISHED:
+      bl_led_mode = BL_LED_GREEN_DONE;
+      uf2_write_finished = true;
+      writing_finished_at = _systick_count;
+      break;
+
+    case STATE_BLE_CONNECTED:
+      bl_led_mode = BL_LED_GREEN_COMMS;
+      break;
+
+    case STATE_BLE_DISCONNECTED:
+      bl_led_mode = BL_LED_RED_IDLE; /* BLE 广播中=尚未通讯 */
+      break;
+
+    default:
+      break;
+  }
+  return;
+#else
 #ifdef LED_NEOPIXEL
   uint32_t const old_color = rgb_color;
   uint32_t const old_cycle = rgb_cycle_length;
@@ -543,6 +680,7 @@ void led_state(uint32_t state) {
   }
 #endif
   led_task();
+#endif /* NINI_BL_RGB_STATES */
 }
 
 #ifdef LED_NEOPIXEL
