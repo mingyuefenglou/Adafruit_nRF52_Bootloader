@@ -113,6 +113,8 @@ extern void tusb_hal_nrf_power_event(uint32_t event);
 #define DFU_MAGIC_WDT_FIRST             0xE1
 #define DFU_MAGIC_WDT_SECOND            0xE2
 #define DFU_MAGIC_RECOVERY              0xE3
+/* nini：app 健康运行 ≥60s 后崩溃写 0xE4——不算 recovery，走 60s 兜底 DFU 后自动回 app。 */
+#define DFU_MAGIC_NINI_TRANSIENT        0xE4
 
 #define DFU_DBL_RESET_MAGIC             0x5A1AD5      // SALADS
 #define DFU_DBL_RESET_APP               0x4ee5677e
@@ -282,11 +284,14 @@ static void check_dfu_mode(void) {
   bool const serial_only_dfu = (gpregret == DFU_MAGIC_SERIAL_ONLY_RESET);
   bool const uf2_dfu         = (gpregret == DFU_MAGIC_UF2_RESET);
   bool const dfu_skip        = (gpregret == DFU_MAGIC_SKIP);
+  // nini：健康后崩溃（app 写 0xE4 + GPREGRET2=reason）。算 dfu_start 但不算 recovery
+  // → GPREGRET 在下方被清零，落入「手势 DFU 60s 兜底」分支（USB 枚举即取消；无 USB 超时回 app）。
+  bool const nini_transient  = (gpregret == DFU_MAGIC_NINI_TRANSIENT);
 
   bool const reason_reset_pin = (reset_reason & POWER_RESETREAS_RESETPIN_Msk) ? true : false;
 
   // start either serial, uf2 or ble
-  bool dfu_start = _ota_dfu || serial_only_dfu || uf2_dfu ||
+  bool dfu_start = _ota_dfu || serial_only_dfu || uf2_dfu || nini_transient ||
                    (((*dbl_reset_mem) == DFU_DBL_RESET_MAGIC) && reason_reset_pin);
 
 
@@ -403,8 +408,8 @@ static void check_dfu_mode(void) {
       // If USB is not enumerated in 15s (eg. because we're running on battery), we restart into app.
       bootloader_dfu_start(_ota_dfu, 15000, true);
     } else if (!recovery && !app_requested_dfu && valid_app) {
-      /* nini：按键/双击手势进入的 DFU 给 60s 兜底——若无 USB 枚举（误触发等），超时自动
-       * 重启进 app，误触发可自愈；枚举后计时即取消，正常刷写不受影响。
+      /* nini：按键/双击手势进入的 DFU（以及 0xE4 健康后崩溃）给 60s 兜底——若无 USB 枚举
+       * （误触发等），超时自动重启进 app，误触发可自愈；枚举后计时即取消，正常刷写不受影响。
        * 不套用于：recovery（崩溃闩锁 WDT/LOCKUP，须无超时驻留直到更新或显式退出）、
        * app 显式请求的 OTA（app_requested_dfu）、无有效 app（新板首次刷机的 U 盘不能被定时踢掉）。 */
       bootloader_dfu_start(_ota_dfu, 60000, true);
